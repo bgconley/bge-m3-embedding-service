@@ -1,0 +1,652 @@
+{
+  "document_type": "app_spec",
+  "meta": {
+    "name": "local_bge_m3_custom_embedding_service",
+    "version": "1.0.0",
+    "last_updated": "2025-11-15",
+    "owners": [
+      {
+        "role": "technical_owner",
+        "team": "platform",
+        "contact": "platform-team@example.com"
+      },
+      {
+        "role": "ml_owner",
+        "team": "ml-platform",
+        "contact": "ml-platform@example.com"
+      }
+    ]
+  },
+  "objectives": {
+    "primary": [
+      {
+        "id": "OBJ-1",
+        "description": "Provide a local, fully custom embedding service on Apple Silicon MacBook Pro using BAAI/bge-m3 via FlagEmbedding, exposing TEI/OpenAI-compatible HTTP APIs."
+      },
+      {
+        "id": "OBJ-2",
+        "description": "Expose all BGE-M3 capabilities (dense, sparse/lexical, and ColBERT multi-vectors) through a unified service API for use by downstream RAG and search components."
+      }
+    ],
+    "secondary": [
+      {
+        "id": "OBJ-3",
+        "description": "Make the embedding service easy to integrate with existing vector stores (e.g., Qdrant) and graphs (e.g., Neo4j) without hard-coding those dependencies into the core embedding service."
+      },
+      {
+        "id": "OBJ-4",
+        "description": "Provide simple, reproducible setup on Apple Silicon and a clean developer experience for running, testing, and extending the service."
+      }
+    ],
+    "success_metrics": [
+      {
+        "id": "MET-1",
+        "description": "Embedding service responds on localhost with dense/sparse/ColBERT endpoints and passes smoke tests."
+      },
+      {
+        "id": "MET-2",
+        "description": "Average latency for dense embedding of a short query (< 128 tokens) is below 150 ms on M-series GPU with single concurrent client."
+      },
+      {
+        "id": "MET-3",
+        "description": "Downstream pipelines can ingest and query at least 100K text chunks using the service without errors."
+      }
+    ]
+  },
+  "scope": {
+    "in_scope": [
+      "Implementing a local HTTP embedding service using BGE-M3 via FlagEmbedding",
+      "Supporting dense, sparse/lexical, and ColBERT multi-vector outputs",
+      "Providing TEI-like /embed and OpenAI-like /v1/embeddings endpoints for dense outputs",
+      "Providing additional endpoints for sparse and ColBERT outputs",
+      "Implementing basic batching, error handling, and health checks",
+      "Providing reference integration patterns for Qdrant and optional Neo4j usage"
+    ],
+    "out_of_scope": [
+      "Using TEI router as a runtime embedding provider (TEI is not in the runtime path)",
+      "Implementing a full RAG application UI or chat frontend",
+      "Implementing full production-grade multi-node deployment or autoscaling",
+      "Providing a managed authentication/authorization stack (can be added later via reverse proxy)"
+    ]
+  },
+  "assumptions": [
+    "Target hardware is an Apple Silicon MacBook Pro (M1, M2, or M3) with at least 16 GB of RAM; 32 GB is preferred.",
+    "Operating system is a recent macOS version with support for Xcode Command Line Tools and Python 3.10+.",
+    "Developer can install Python packages and use virtual environments.",
+    "Qdrant and Neo4j, if used, are available either locally or via network and are configured separately from the embedding service.",
+    "Downstream consumers of embeddings can speak HTTP and use JSON-based APIs."
+  ],
+  "constraints": [
+    "All runtime model inference must be done via Python/FlagEmbedding; TEI is not used as a runtime dependency.",
+    "The service must run on device=\"mps\" on Apple Silicon to leverage Metal acceleration.",
+    "Maximum input length is bounded by BGE-M3 context window (8192 tokens). Application-level chunking must enforce this.",
+    "JSON APIs must be valid and stable for use by automated tooling and agents.",
+    "No reliance on Docker for GPU acceleration on Apple Silicon; the service will run natively in a Python environment."
+  ],
+  "personas": [
+    {
+      "id": "persona_ml_engineer",
+      "role": "ML Engineer",
+      "goals": [
+        "Integrate dense and sparse embeddings into retrieval and RAG pipelines",
+        "Experiment with ColBERT-style multi-vector retrieval",
+        "Tune batching and performance on Apple Silicon"
+      ]
+    },
+    {
+      "id": "persona_backend_engineer",
+      "role": "Backend Engineer",
+      "goals": [
+        "Call a simple HTTP embeddings API from services",
+        "Store embeddings into databases (e.g., Qdrant) reliably",
+        "Operate and monitor the embedding service locally"
+      ]
+    }
+  ],
+  "system_overview": {
+    "description": "A local embedding service exposes HTTP APIs that wrap FlagEmbedding BGEM3FlagModel for the BAAI/bge-m3 model. The service provides dense embeddings (1024-D), sparse/lexical weights, and optional ColBERT multi-vectors. Endpoints mimic TEI's /embed and OpenAI's /v1/embeddings for dense outputs, plus additional endpoints for sparse and ColBERT outputs. The service is designed to be composable with external vector stores like Qdrant and knowledge graphs like Neo4j, but those systems are not directly coupled into the core embedding service.",
+    "key_characteristics": [
+      "Local-only by default (binds to 127.0.0.1), suitable for development and offline use",
+      "Apple Silicon optimized via Metal/MPS (device=\"mps\") and FP16",
+      "Unified model usage for dense, sparse, and ColBERT (single BGEM3FlagModel instance)",
+      "TEI/OpenAI-compatible shapes for dense embeddings to integrate with existing tools",
+      "Configurable batching, timeout, and max sequence length parameters"
+    ]
+  },
+  "architecture": {
+    "components": [
+      {
+        "id": "embedding_service",
+        "name": "Embedding Service",
+        "type": "service",
+        "technology_stack": [
+          "Python 3.10+",
+          "FastAPI (or similar ASGI framework)",
+          "Uvicorn (ASGI server)",
+          "FlagEmbedding (BGEM3FlagModel)",
+          "Pydantic (request/response validation)"
+        ],
+        "responsibilities": [
+          "Load BGE-M3 model via BGEM3FlagModel with device=\"mps\" and use_fp16=True",
+          "Expose HTTP endpoints for dense, sparse, and ColBERT embeddings",
+          "Implement simple batching of inputs for efficiency",
+          "Provide health and readiness endpoints",
+          "Log requests, errors, and basic timing information"
+        ],
+        "interfaces": [
+          {
+            "id": "endpoint_healthz",
+            "path": "/healthz",
+            "method": "GET",
+            "description": "Simple health check indicating service is running and model is loaded.",
+            "request_schema": {},
+            "response_schema": {
+              "status": "string",
+              "details": "string"
+            }
+          },
+          {
+            "id": "endpoint_embed_native",
+            "path": "/embed",
+            "method": "POST",
+            "description": "TEI-like native embedding endpoint, dense only.",
+            "request_schema": {
+              "inputs": "string or array of strings",
+              "options": {
+                "type": "object",
+                "properties": {
+                  "truncate": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "start",
+                      "end"
+                    ],
+                    "default": "end"
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "response_schema": [
+              {
+                "embedding": [
+                  "float"
+                ],
+                "dim": 1024
+              }
+            ]
+          },
+          {
+            "id": "endpoint_openai_dense",
+            "path": "/v1/embeddings",
+            "method": "POST",
+            "description": "OpenAI-compatible embeddings endpoint for dense vectors.",
+            "request_schema": {
+              "model": "string (e.g. 'BAAI/bge-m3')",
+              "input": "string or array of strings",
+              "encoding_format": {
+                "type": "string",
+                "enum": [
+                  "float",
+                  "base64"
+                ],
+                "default": "float"
+              }
+            },
+            "response_schema": {
+              "data": [
+                {
+                  "index": "integer",
+                  "embedding": [
+                    "float or base64-encoded string"
+                  ],
+                  "object": "string"
+                }
+              ],
+              "model": "string",
+              "object": "string",
+              "usage": {
+                "prompt_tokens": "integer",
+                "total_tokens": "integer"
+              }
+            }
+          },
+          {
+            "id": "endpoint_openai_sparse",
+            "path": "/v1/embeddings/sparse",
+            "method": "POST",
+            "description": "Sparse/lexical embedding endpoint returning token indices and weights for each input string.",
+            "request_schema": {
+              "model": "string (ignored or informative)",
+              "input": "string or array of strings"
+            },
+            "response_schema": {
+              "data": [
+                {
+                  "index": "integer",
+                  "indices": [
+                    "integer"
+                  ],
+                  "values": [
+                    "float"
+                  ],
+                  "object": "string"
+                }
+              ],
+              "model": "string",
+              "object": "string"
+            }
+          },
+          {
+            "id": "endpoint_openai_colbert",
+            "path": "/v1/embeddings/colbert",
+            "method": "POST",
+            "description": "ColBERT-style multi-vector embeddings endpoint.",
+            "request_schema": {
+              "model": "string (ignored or informative)",
+              "input": "string or array of strings"
+            },
+            "response_schema": {
+              "data": [
+                {
+                  "index": "integer",
+                  "vectors": [
+                    [
+                      "float"
+                    ]
+                  ],
+                  "object": "string"
+                }
+              ],
+              "model": "string",
+              "object": "string"
+            }
+          }
+        ],
+        "configuration": {
+          "host": "127.0.0.1",
+          "port": 9000,
+          "model_id": "BAAI/bge-m3",
+          "device": "mps",
+          "use_fp16": true,
+          "batching": {
+            "max_batch_size": 32,
+            "max_batch_tokens": 8192
+          },
+          "max_sequence_length_tokens": 8192,
+          "timeout_seconds": 60
+        }
+      },
+      {
+        "id": "embedding_client_python",
+        "name": "Python Embedding Client Library",
+        "type": "library",
+        "technology_stack": [
+          "Python",
+          "httpx or requests",
+          "Pydantic for response validation (optional)"
+        ],
+        "responsibilities": [
+          "Expose simple functions to call the embedding service",
+          "Handle timeouts and HTTP errors consistently",
+          "Provide sync and optional async APIs",
+          "Optionally provide utilities for integrating with Qdrant and other stores"
+        ],
+        "interfaces": [
+          {
+            "id": "py_client_dense",
+            "signature": "embed_dense(texts: List[str], model: str = 'BAAI/bge-m3') -> List[List[float]]",
+            "description": "Returns dense embeddings for a batch of texts using /v1/embeddings."
+          },
+          {
+            "id": "py_client_sparse",
+            "signature": "embed_sparse(texts: List[str], model: str = 'BAAI/bge-m3') -> List[Dict[str, Any]]",
+            "description": "Returns sparse/lexical representations using /v1/embeddings/sparse."
+          },
+          {
+            "id": "py_client_colbert",
+            "signature": "embed_colbert(texts: List[str], model: str = 'BAAI/bge-m3') -> List[List[List[float]]]",
+            "description": "Returns ColBERT multi-vectors for each text using /v1/embeddings/colbert."
+          }
+        ],
+        "configuration": {
+          "env_vars": [
+            "EMBEDDING_BASE_URL (default: http://127.0.0.1:9000)",
+            "EMBEDDING_MODEL_ID (default: BAAI/bge-m3)",
+            "EMBEDDING_TIMEOUT_SECONDS (default: 60)"
+          ]
+        }
+      },
+      {
+        "id": "reference_qdrant_integration",
+        "name": "Reference Qdrant Integration Module",
+        "type": "library",
+        "technology_stack": [
+          "Python",
+          "qdrant-client"
+        ],
+        "responsibilities": [
+          "Provide helper functions to create Qdrant collections suitable for dense and sparse embeddings from BGE-M3",
+          "Provide upsert and search helper functions",
+          "Serve as example code; not tightly coupled to the core embedding service"
+        ],
+        "interfaces": [
+          {
+            "id": "qdrant_create_dense_collection",
+            "signature": "create_dense_collection(collection_name: str, dim: int = 1024) -> None",
+            "description": "Creates a Qdrant collection for dense vectors if it does not already exist."
+          },
+          {
+            "id": "qdrant_upsert_dense",
+            "signature": "upsert_dense(collection_name: str, ids: List[str], vectors: List[List[float]], payloads: List[Dict[str, Any]]) -> None",
+            "description": "Upserts dense vectors and payloads into Qdrant."
+          },
+          {
+            "id": "qdrant_search_dense",
+            "signature": "search_dense(collection_name: str, vector: List[float], top_k: int) -> List[Dict[str, Any]]",
+            "description": "Performs a dense k-NN search and returns results with scores and payloads."
+          }
+        ],
+        "configuration": {
+          "qdrant_url": "http://127.0.0.1:6333",
+          "collections": {
+            "default_dense": "bge_m3_dense",
+            "default_sparse": "bge_m3_sparse"
+          }
+        }
+      }
+    ],
+    "data_flows": [
+      {
+        "id": "DF-1",
+        "name": "Dense Embedding Flow",
+        "description": "Dense-only embedding generation through the /v1/embeddings endpoint.",
+        "steps": [
+          "Client sends POST /v1/embeddings with 'input' as string or list of strings and 'model' set to 'BAAI/bge-m3'.",
+          "Embedding service validates request and normalizes input into a list of texts.",
+          "Embedding service calls BGEM3FlagModel.encode with return_dense=True and return_sparse=False, return_colbert_vecs=False.",
+          "Model returns dense_vecs as a list of 1024-D float vectors.",
+          "Service wraps each vector into the OpenAI-compatible 'data' list with index and object='embedding'.",
+          "Service responds with JSON containing data, model, object, and simple token usage statistics."
+        ]
+      },
+      {
+        "id": "DF-2",
+        "name": "Sparse/Lexical Embedding Flow",
+        "description": "Sparse/lexical embedding generation for hybrid retrieval.",
+        "steps": [
+          "Client sends POST /v1/embeddings/sparse with 'input' as string or list of strings.",
+          "Service normalizes to list of texts and calls BGEM3FlagModel.encode with return_dense=False, return_sparse=True.",
+          "Model returns lexical_weights structure per input (token indices and weights).",
+          "Service converts lexical_weights into arrays of 'indices' and 'values' for each input.",
+          "Service responds with JSON containing 'data' list of sparse embeddings suitable for ingestion into sparse-capable indexes (e.g., Qdrant sparse vectors)."
+        ]
+      },
+      {
+        "id": "DF-3",
+        "name": "ColBERT Multi-vector Flow",
+        "description": "Multi-vector embedding generation for token-level retrieval.",
+        "steps": [
+          "Client sends POST /v1/embeddings/colbert with 'input' as string or list of strings.",
+          "Service calls BGEM3FlagModel.encode with return_dense=False, return_sparse=False, return_colbert_vecs=True.",
+          "Model returns colbert_vecs as a list of (num_tokens x dim) arrays for each input.",
+          "Service normalizes these arrays into nested lists 'vectors' under each data entry.",
+          "Service responds with JSON containing 'data' list of multi-vectors."
+        ]
+      }
+    ]
+  },
+  "data_model": {
+    "entities": [
+      {
+        "name": "DenseEmbedding",
+        "description": "Dense 1024-D BGE-M3 embedding associated with a text input.",
+        "fields": [
+          {
+            "name": "embedding",
+            "type": "array<float>",
+            "constraints": {
+              "length": 1024
+            }
+          },
+          {
+            "name": "dim",
+            "type": "integer",
+            "value": 1024
+          }
+        ]
+      },
+      {
+        "name": "SparseEmbedding",
+        "description": "Sparse lexical representation for a text input.",
+        "fields": [
+          {
+            "name": "indices",
+            "type": "array<int>",
+            "description": "Token or vocabulary indices."
+          },
+          {
+            "name": "values",
+            "type": "array<float>",
+            "description": "Corresponding weights for indices."
+          }
+        ]
+      },
+      {
+        "name": "ColbertEmbedding",
+        "description": "ColBERT multi-vector representation for a text input.",
+        "fields": [
+          {
+            "name": "vectors",
+            "type": "array<array<float>>",
+            "description": "Vectors per token, each of dimension equal to BGE-M3 hidden size."
+          }
+        ]
+      }
+    ]
+  },
+  "interfaces": {
+    "external": [
+      {
+        "id": "ext_http_dense",
+        "name": "Dense Embeddings HTTP API",
+        "endpoint": "http://127.0.0.1:9000/v1/embeddings",
+        "method": "POST",
+        "request_example": {
+          "model": "BAAI/bge-m3",
+          "input": [
+            "What is WEKA data protection?",
+            "How do I configure NFS clients?"
+          ]
+        },
+        "response_example": {
+          "data": [
+            {
+              "index": 0,
+              "embedding": [
+                0.0123,
+                -0.0456
+              ],
+              "object": "embedding"
+            },
+            {
+              "index": 1,
+              "embedding": [
+                0.0789,
+                0.0012
+              ],
+              "object": "embedding"
+            }
+          ],
+          "model": "BAAI/bge-m3",
+          "object": "list",
+          "usage": {
+            "prompt_tokens": 32,
+            "total_tokens": 32
+          }
+        }
+      },
+      {
+        "id": "ext_http_sparse",
+        "name": "Sparse Embeddings HTTP API",
+        "endpoint": "http://127.0.0.1:9000/v1/embeddings/sparse",
+        "method": "POST",
+        "request_example": {
+          "model": "BAAI/bge-m3",
+          "input": [
+            "What is WEKA data protection?"
+          ]
+        },
+        "response_example": {
+          "data": [
+            {
+              "index": 0,
+              "indices": [
+                101,
+                2023,
+                3567
+              ],
+              "values": [
+                0.45,
+                0.32,
+                0.27
+              ],
+              "object": "sparse-embedding"
+            }
+          ],
+          "model": "BAAI/bge-m3",
+          "object": "list"
+        }
+      }
+    ],
+    "internal": [
+      {
+        "id": "int_model_encode",
+        "name": "BGEM3FlagModel.encode",
+        "description": "Core FlagEmbedding API used for all embedding operations.",
+        "signature": "encode(texts: List[str], return_dense: bool, return_sparse: bool, return_colbert_vecs: bool) -> Dict[str, Any>"
+      }
+    ]
+  },
+  "configuration": {
+    "files": [
+      {
+        "path": "config/embedding_service.yaml",
+        "keys": [
+          "server.host",
+          "server.port",
+          "model.id",
+          "model.device",
+          "model.use_fp16",
+          "batching.max_batch_size",
+          "batching.max_batch_tokens",
+          "max_sequence_length_tokens",
+          "logging.level"
+        ]
+      }
+    ],
+    "environment_variables": [
+      "EMBEDDING_HOST",
+      "EMBEDDING_PORT",
+      "EMBEDDING_MODEL_ID",
+      "EMBEDDING_DEVICE",
+      "EMBEDDING_USE_FP16",
+      "EMBEDDING_MAX_BATCH_SIZE",
+      "EMBEDDING_MAX_BATCH_TOKENS"
+    ]
+  },
+  "security_and_privacy": {
+    "network": {
+      "default_binding": "127.0.0.1:9000",
+      "exposure_policy": "Service must remain local-only in development; if exposed beyond localhost, require API-key or mTLS at the reverse-proxy layer."
+    },
+    "authentication": {
+      "strategy": "None by default; optional API-key header for non-local setups.",
+      "header_name": "X-API-Key",
+      "config_key": "security.api_key"
+    },
+    "data_handling": {
+      "logging_policy": "Request bodies are not logged. Only log input length and request IDs.",
+      "pii_handling": "Do not persist raw text inputs; downstream systems are responsible for privacy policies.",
+      "storage": "Core embedding service does not store embeddings persistently; it is stateless by design."
+    }
+  },
+  "observability": {
+    "logging": {
+      "format": "structured JSON logs",
+      "fields": [
+        "timestamp",
+        "level",
+        "logger",
+        "request_id",
+        "path",
+        "latency_ms",
+        "batch_size",
+        "error_message"
+      ]
+    },
+    "metrics": {
+      "counters": [
+        "http_requests_total",
+        "http_requests_errors_total"
+      ],
+      "histograms": [
+        "embedding_request_latency_ms",
+        "embedding_batch_size"
+      ],
+      "exposition": "Optionally expose /metrics for Prometheus-compatible scraping."
+    },
+    "health_checks": {
+      "liveness": "/healthz",
+      "readiness": "/readyz (optional, indicates model loaded and warmed up)"
+    }
+  },
+  "operational_considerations": {
+    "startup_sequence": [
+      "Create and activate Python virtual environment.",
+      "Install required Python packages.",
+      "Start the embedding_service with uvicorn.",
+      "Run smoke tests using a small set of embedding requests.",
+      "Optionally start Qdrant and other downstream services."
+    ],
+    "shutdown_sequence": [
+      "Stop sending traffic to embedding_service.",
+      "Allow in-flight requests to complete.",
+      "Gracefully shut down uvicorn process."
+    ],
+    "resource_usage": {
+      "memory": "Model weights ~4.6GB plus overhead; ensure sufficient RAM.",
+      "gpu": "MPS usage via device='mps'; avoid running multiple heavy GPU workloads simultaneously."
+    }
+  },
+  "risks_and_mitigations": [
+    {
+      "id": "RISK-1",
+      "risk": "Model load failures or MPS-related errors on macOS.",
+      "mitigations": [
+        "Provide fallback to device='cpu' with configuration flag.",
+        "Document known macOS and MPS issues and workarounds.",
+        "Implement clear startup logging to show device and precision in use."
+      ]
+    },
+    {
+      "id": "RISK-2",
+      "risk": "High latency or throughput limits for large batches.",
+      "mitigations": [
+        "Start with conservative max_batch_size and measure performance.",
+        "Add basic batching instrumentation and adjust based on benchmarks.",
+        "Allow configuration of batch size and timeout via env/config."
+      ]
+    },
+    {
+      "id": "RISK-3",
+      "risk": "API shape drift across clients and versions.",
+      "mitigations": [
+        "Use Pydantic models for strict validation.",
+        "Version the API via URL prefixes if breaking changes are needed.",
+        "Add minimal integration tests for dense/sparse/colbert endpoints."
+      ]
+    }
+  ]
+}

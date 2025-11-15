@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+FlagEmbedding
+pydantic
+pydantic-settings
+httpx
+qdrant-client
+python-dotenv

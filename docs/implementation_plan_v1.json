@@ -1,0 +1,599 @@
+{
+  "document_type": "implementation_plan",
+  "meta": {
+    "name": "local_bge_m3_custom_embedding_service_implementation_plan",
+    "version": "1.0.0",
+    "last_updated": "2025-11-15"
+  },
+  "roles": [
+    {
+      "id": "role_ml_engineer",
+      "name": "ML Engineer",
+      "responsibilities": [
+        "Model loading and configuration (BGEM3FlagModel)",
+        "Design of embedding API semantics and response formats",
+        "Performance tuning (batching, device selection, precision)"
+      ]
+    },
+    {
+      "id": "role_backend_engineer",
+      "name": "Backend Engineer",
+      "responsibilities": [
+        "Implementation of HTTP service with FastAPI/Uvicorn",
+        "Client libraries for service consumption",
+        "Reference Qdrant integration"
+      ]
+    },
+    {
+      "id": "role_devops",
+      "name": "DevOps/SRE",
+      "responsibilities": [
+        "Environment setup on Apple Silicon",
+        "Logging and metrics integration",
+        "Runbooks and basic operational automation"
+      ]
+    }
+  ],
+  "overall_timeline": {
+    "estimated_duration_days": 10,
+    "phases": [
+      {
+        "id": "P1",
+        "name": "Environment Setup",
+        "estimated_duration_days": 1
+      },
+      {
+        "id": "P2",
+        "name": "Core Embedding Service Skeleton",
+        "estimated_duration_days": 2
+      },
+      {
+        "id": "P3",
+        "name": "Dense/Sparse/ColBERT Support Implementation",
+        "estimated_duration_days": 3
+      },
+      {
+        "id": "P4",
+        "name": "Client Libraries and Reference Integrations",
+        "estimated_duration_days": 2
+      },
+      {
+        "id": "P5",
+        "name": "Testing, Performance Tuning, and Documentation",
+        "estimated_duration_days": 2
+      }
+    ]
+  },
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Environment Setup",
+      "dependencies": [],
+      "tasks": [
+        {
+          "id": "P1-T1",
+          "name": "Install Python and Create Virtual Environment",
+          "owner_role": "role_devops",
+          "dependencies": [],
+          "steps": [
+            "Verify Python 3.10+ is installed via `python3 --version`.",
+            "If necessary, install or upgrade Python using pyenv or system package managers.",
+            "In the project root directory, create a virtual environment: `python3 -m venv .venv`.",
+            "Activate the virtual environment:",
+            "- On macOS/Linux: `source .venv/bin/activate`.",
+            "- On Windows (if relevant): `.venv\\Scripts\\activate`.",
+            "Upgrade pip: `pip install --upgrade pip`."
+          ],
+          "acceptance_criteria": [
+            "Virtual environment exists and is activated.",
+            "`python -V` inside the venv shows 3.10+."
+          ]
+        },
+        {
+          "id": "P1-T2",
+          "name": "Install Core Dependencies",
+          "owner_role": "role_devops",
+          "dependencies": [
+            "P1-T1"
+          ],
+          "steps": [
+            "Create `requirements.txt` with at least:",
+            "- fastapi",
+            "- uvicorn[standard]",
+            "- FlagEmbedding",
+            "- pydantic",
+            "- httpx",
+            "- qdrant-client",
+            "- python-dotenv (optional for env management)",
+            "Install dependencies: `pip install -r requirements.txt`.",
+            "Verify installation by importing modules in a Python REPL."
+          ],
+          "acceptance_criteria": [
+            "`pip list` shows FastAPI, Uvicorn, FlagEmbedding, Pydantic, httpx, and qdrant-client.",
+            "A small `python -c \"from FlagEmbedding import BGEM3FlagModel\"` command runs without ImportError."
+          ]
+        },
+        {
+          "id": "P1-T3",
+          "name": "Initialize Project Structure",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [
+            "P1-T1"
+          ],
+          "steps": [
+            "Initialize a git repository: `git init bge-m3-embedding-service`.",
+            "Create the following directories:",
+            "- `src/`",
+            "- `src/embedding_service/`",
+            "- `src/embedding_service/api/`",
+            "- `src/embedding_service/core/`",
+            "- `src/embedding_service/config/`",
+            "- `src/clients/`",
+            "- `src/integrations/qdrant/`",
+            "- `tests/`",
+            "Create empty `__init__.py` files in each Python package directory.",
+            "Create a basic `README.md` describing the project.",
+            "Commit the initial structure to git."
+          ],
+          "acceptance_criteria": [
+            "Project directory structure is created and committed.",
+            "`python -m src.embedding_service` does not fail due to missing modules (after stub files are present)."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Core Embedding Service Skeleton",
+      "dependencies": [
+        "P1"
+      ],
+      "tasks": [
+        {
+          "id": "P2-T1",
+          "name": "Define Configuration System",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [],
+          "steps": [
+            "Create `src/embedding_service/config/settings.py`.",
+            "Implement a Settings class (e.g., using Pydantic BaseSettings) with fields:",
+            "- host (default '127.0.0.1')",
+            "- port (default 9000)",
+            "- model_id (default 'BAAI/bge-m3')",
+            "- device (default 'mps')",
+            "- use_fp16 (default True)",
+            "- max_batch_size (default 32)",
+            "- max_batch_tokens (default 8192)",
+            "- max_sequence_length_tokens (default 8192)",
+            "Load environment variables to override defaults (e.g., EMBEDDING_HOST, EMBEDDING_PORT).",
+            "Export a `get_settings()` function that returns a singleton Settings instance."
+          ],
+          "acceptance_criteria": [
+            "Settings module initializes with default values when no env vars are set.",
+            "Changing environment variables updates Settings as expected."
+          ]
+        },
+        {
+          "id": "P2-T2",
+          "name": "Implement Model Loader (BGEM3FlagModel)",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [
+            "P1-T2",
+            "P2-T1"
+          ],
+          "steps": [
+            "Create `src/embedding_service/core/model.py`.",
+            "Import `BGEM3FlagModel` from FlagEmbedding and `lru_cache` from functools.",
+            "Implement `get_model()` function decorated with `@lru_cache(maxsize=1)` that:",
+            "- Reads model_id, device, use_fp16 from Settings.",
+            "- Instantiates BGEM3FlagModel with those parameters.",
+            "- Returns the model instance.",
+            "Add logging at model load time to record model_id, device, and precision.",
+            "Create a small script `scripts/test_model_load.py` that imports get_model() and runs a test encode call on a short string."
+          ],
+          "acceptance_criteria": [
+            "Calling `get_model()` returns a BGEM3FlagModel instance.",
+            "A minimal encode with `return_dense=True` returns a non-empty dense_vecs list.",
+            "No MPS-related exceptions are raised on Apple Silicon when device is 'mps'."
+          ]
+        },
+        {
+          "id": "P2-T3",
+          "name": "Create FastAPI Application Skeleton",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [
+            "P2-T1",
+            "P2-T2"
+          ],
+          "steps": [
+            "Create `src/embedding_service/api/app.py`.",
+            "Instantiate a FastAPI app object.",
+            "Add a `/healthz` GET route that returns JSON `{ \"status\": \"ok\" }`.",
+            "Wire up the Settings object to be available via dependency injection if needed.",
+            "Create `src/embedding_service/__main__.py` to run the app via Uvicorn when executed as a module.",
+            "Example Uvicorn command: `uvicorn embedding_service.api.app:app --host 127.0.0.1 --port 9000`.",
+            "Run the app and verify `/healthz` returns HTTP 200."
+          ],
+          "acceptance_criteria": [
+            "/healthz endpoint responds with status 200 and correct JSON.",
+            "Server can be started and stopped cleanly with Ctrl-C."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Dense, Sparse, and ColBERT Capabilities",
+      "dependencies": [
+        "P2"
+      ],
+      "tasks": [
+        {
+          "id": "P3-T1",
+          "name": "Define Request and Response Schemas",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [],
+          "steps": [
+            "Create `src/embedding_service/api/schemas.py`.",
+            "Define Pydantic models for:",
+            "- `EmbedNativeRequest` with field `inputs: Union[str, List[str]]` and optional `options: Dict[str, Any]`.",
+            "- `EmbedNativeResponseItem` with fields `embedding: List[float]`, `dim: int`.",
+            "- `OpenAIEmbeddingRequest` with fields `model: str`, `input: Union[str, List[str]]`, optional `encoding_format: str`.",
+            "- `OpenAIEmbeddingData` with fields `index: int`, `embedding: Union[List[float], str]`, `object: str`.",
+            "- `OpenAIEmbeddingResponse` with fields `data: List[OpenAIEmbeddingData]`, `model: str`, `object: str`, `usage: Dict[str, int]`.",
+            "- `SparseEmbeddingData` with fields `index: int`, `indices: List[int]`, `values: List[float]`, `object: str`.",
+            "- `SparseEmbeddingResponse` with fields `data: List[SparseEmbeddingData]`, `model: str`, `object: str`.",
+            "- `ColbertEmbeddingData` with fields `index: int`, `vectors: List[List[float]]`, `object: str`.",
+            "- `ColbertEmbeddingResponse` with fields `data: List[ColbertEmbeddingData]`, `model: str`, `object: str`.",
+            "Ensure all models are JSON-serializable with no custom types."
+          ],
+          "acceptance_criteria": [
+            "Schemas import without errors.",
+            "A trivial instance of each schema can be created and serialized to JSON."
+          ]
+        },
+        {
+          "id": "P3-T2",
+          "name": "Implement Dense /embed Endpoint",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [
+            "P3-T1",
+            "P2-T2",
+            "P2-T3"
+          ],
+          "steps": [
+            "In `src/embedding_service/api/app.py`, import schemas and get_model.",
+            "Add a POST `/embed` route that accepts `EmbedNativeRequest`.",
+            "Normalize `inputs` to a list of strings.",
+            "Optionally enforce a maximum number of inputs per request based on Settings.max_batch_size.",
+            "Call `get_model().encode(texts, return_dense=True, return_sparse=False, return_colbert_vecs=False)`.",
+            "Extract `dense_vecs` from the result.",
+            "Return a list of `EmbedNativeResponseItem`, each with `embedding` and `dim=len(embedding)`.",
+            "Add basic timing logs (start/end time) for the request."
+          ],
+          "acceptance_criteria": [
+            "POST `/embed` with a single string returns an array of length 1 with correct dim 1024.",
+            "POST `/embed` with an array of strings returns the same number of embeddings as inputs.",
+            "Errors are returned as proper HTTP 4xx/5xx responses with JSON messages."
+          ]
+        },
+        {
+          "id": "P3-T3",
+          "name": "Implement OpenAI-Compatible /v1/embeddings (Dense)",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [
+            "P3-T1",
+            "P3-T2"
+          ],
+          "steps": [
+            "In `app.py`, add a POST `/v1/embeddings` route using `OpenAIEmbeddingRequest` and `OpenAIEmbeddingResponse`.",
+            "Normalize `input` to a list of strings.",
+            "Call `get_model().encode` with `return_dense=True`, `return_sparse=False`, `return_colbert_vecs=False`.",
+            "Extract dense vectors and wrap into `OpenAIEmbeddingData` with `index=i` and `object='embedding'`.",
+            "If `encoding_format` is 'base64', encode each float list accordingly (optional, can be implemented later).",
+            "Compute simple usage metrics: `prompt_tokens` approximated by sum of token lengths, `total_tokens` = `prompt_tokens`.",
+            "Return `OpenAIEmbeddingResponse` instance."
+          ],
+          "acceptance_criteria": [
+            "POST `/v1/embeddings` with multiple inputs returns `data` with correct number of entries and indices.",
+            "Embedding values are numeric arrays when encoding_format is 'float'.",
+            "The endpoint is compatible with OpenAI-style clients using custom base URLs."
+          ]
+        },
+        {
+          "id": "P3-T4",
+          "name": "Implement Sparse /v1/embeddings/sparse Endpoint",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [
+            "P3-T1",
+            "P2-T2"
+          ],
+          "steps": [
+            "Add POST `/v1/embeddings/sparse` route using `OpenAIEmbeddingRequest` and `SparseEmbeddingResponse`.",
+            "Normalize `input` to a list of strings.",
+            "Call `get_model().encode` with `return_dense=False`, `return_sparse=True`, `return_colbert_vecs=False`.",
+            "Examine the output structure (per-text lexical_weights) and normalize it to indices and values arrays:",
+            "- If lexical_weights is a dict mapping token_id to weight, sort keys and build indices/values arrays.",
+            "- If lexical_weights is already in index/value form, adapt accordingly.",
+            "Construct `SparseEmbeddingData` for each input with `object='sparse-embedding'`.",
+            "Return `SparseEmbeddingResponse`."
+          ],
+          "acceptance_criteria": [
+            "POST `/v1/embeddings/sparse` returns a `data` list with one entry per input.",
+            "For non-trivial input, `indices` and `values` arrays are non-empty and of equal length.",
+            "The output format is stable and can be consumed by a Qdrant sparse integration."
+          ]
+        },
+        {
+          "id": "P3-T5",
+          "name": "Implement ColBERT /v1/embeddings/colbert Endpoint",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [
+            "P3-T1",
+            "P2-T2"
+          ],
+          "steps": [
+            "Add POST `/v1/embeddings/colbert` route using `OpenAIEmbeddingRequest` and `ColbertEmbeddingResponse`.",
+            "Normalize `input` to a list of strings.",
+            "Call `get_model().encode` with `return_dense=False`, `return_sparse=False`, `return_colbert_vecs=True`.",
+            "Extract `colbert_vecs` (per-text token-level vectors).",
+            "Convert each token embedding tensor to a nested list `vectors` with shape [num_tokens][dim].",
+            "Construct `ColbertEmbeddingData` entries with `object='colbert-embedding'`.",
+            "Return `ColbertEmbeddingResponse`."
+          ],
+          "acceptance_criteria": [
+            "POST `/v1/embeddings/colbert` returns a `data` list matching the number of inputs.",
+            "Each `vectors` list has at least one inner vector and consistent dimension across tokens.",
+            "The endpoint handles small test inputs without error."
+          ]
+        },
+        {
+          "id": "P3-T6",
+          "name": "Add Basic Batching and Input Limits",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [
+            "P3-T2",
+            "P3-T3",
+            "P3-T4",
+            "P3-T5"
+          ],
+          "steps": [
+            "Implement a helper function in `core/model.py` to split inputs into batches of up to Settings.max_batch_size.",
+            "For each endpoint, if input length exceeds max_batch_size, process in multiple batches and concatenate results.",
+            "Add a soft limit on input string length or approximated token count; log a warning if exceeded and truncate according to configured strategy.",
+            "Ensure that the service rejects excessively large requests with a 413 Payload Too Large or similar error."
+          ],
+          "acceptance_criteria": [
+            "Endpoints correctly handle more inputs than max_batch_size without failing.",
+            "Requests with extremely large text inputs are truncated or rejected according to settings.",
+            "Service logs include information about batching behavior and truncation events."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Client Libraries and Reference Integrations",
+      "dependencies": [
+        "P3"
+      ],
+      "tasks": [
+        {
+          "id": "P4-T1",
+          "name": "Implement Python Embedding Client",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [],
+          "steps": [
+            "Create `src/clients/embedding_client.py`.",
+            "Implement a class `EmbeddingClient` with:",
+            "- `__init__(base_url: str = None, model: str = 'BAAI/bge-m3')`.",
+            "- `embed_dense(texts: List[str]) -> List[List[float]]`.",
+            "- `embed_sparse(texts: List[str]) -> List[Dict[str, Any]]`.",
+            "- `embed_colbert(texts: List[str]) -> List[List[List[float]]]`.",
+            "Use httpx or requests for HTTP calls with configurable timeout.",
+            "Handle HTTP errors by raising a descriptive exception with status and error body.",
+            "Optionally add async variants using httpx.AsyncClient."
+          ],
+          "acceptance_criteria": [
+            "Client can be used from a REPL to obtain dense, sparse, and ColBERT embeddings.",
+            "Network errors and non-200 responses raise clear exceptions.",
+            "Client honors base_url and model configuration."
+          ]
+        },
+        {
+          "id": "P4-T2",
+          "name": "Reference Qdrant Integration for Dense Embeddings",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [
+            "P4-T1"
+          ],
+          "steps": [
+            "Create `src/integrations/qdrant/dense_integration.py`.",
+            "Initialize QdrantClient using a configurable URL (e.g., QDRANT_URL env var).",
+            "Implement function `create_dense_collection(collection_name: str, dim: int = 1024)`.",
+            "Implement function `upsert_dense(collection_name: str, ids: List[str], vectors: List[List[float]], payloads: List[Dict[str, Any]])`.",
+            "Implement function `search_dense(collection_name: str, query_vector: List[float], top_k: int)`.",
+            "Write a small script `scripts/demo_qdrant_dense.py` that:",
+            "- Starts from a list of sample texts.",
+            "- Uses EmbeddingClient to compute dense embeddings.",
+            "- Creates a Qdrant collection and upserts vectors.",
+            "- Performs a search for a sample query."
+          ],
+          "acceptance_criteria": [
+            "Dense collection can be created and populated without error.",
+            "Search returns expected results with non-zero scores.",
+            "Demo script runs end-to-end on developer machine."
+          ]
+        },
+        {
+          "id": "P4-T3",
+          "name": "Reference Qdrant Integration for Sparse Embeddings",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [
+            "P4-T1",
+            "P3-T4"
+          ],
+          "steps": [
+            "Create `src/integrations/qdrant/sparse_integration.py`.",
+            "Extend QdrantClient usage for sparse vectors according to the Qdrant sparse vector API.",
+            "Implement function `create_sparse_collection(collection_name: str)` (if required by Qdrant version).",
+            "Implement function `upsert_sparse(collection_name: str, ids: List[str], indices_list: List[List[int]], values_list: List[List[float]], payloads: List[Dict[str, Any]])`.",
+            "Implement function `search_sparse(collection_name: str, indices: List[int], values: List[float], top_k: int)`.",
+            "Write `scripts/demo_qdrant_sparse.py` that:",
+            "- Uses EmbeddingClient.embed_sparse to generate sparse representations.",
+            "- Upserts them into Qdrant.",
+            "- Performs sparse or hybrid search."
+          ],
+          "acceptance_criteria": [
+            "Sparse vectors can be inserted into Qdrant and searched.",
+            "Demo script runs end-to-end using the sparse endpoint.",
+            "Results are consistent with expectations (e.g., exact term queries retrieve matching texts)."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Testing, Performance Tuning, and Documentation",
+      "dependencies": [
+        "P4"
+      ],
+      "tasks": [
+        {
+          "id": "P5-T1",
+          "name": "Write Unit and Integration Tests",
+          "owner_role": "role_backend_engineer",
+          "dependencies": [],
+          "steps": [
+            "Use pytest to create tests in the `tests/` directory.",
+            "Add unit tests for:",
+            "- Configuration loading and env overrides.",
+            "- Model loader (mocked if needed).",
+            "- API schemas validation.",
+            "- Batching helper functions.",
+            "- EmbeddingClient behavior (mock HTTP).",
+            "Add integration tests that:",
+            "- Start the FastAPI app (using TestClient).",
+            "- Call `/v1/embeddings`, `/v1/embeddings/sparse`, and `/v1/embeddings/colbert` with simple input.",
+            "- Assert that responses have expected shapes and types.",
+            "Optionally add Qdrant integration tests using a local Qdrant instance."
+          ],
+          "acceptance_criteria": [
+            "All tests pass with `pytest`.",
+            "Core endpoints are covered by integration tests.",
+            "CI or local test script can run tests in a single command."
+          ]
+        },
+        {
+          "id": "P5-T2",
+          "name": "Benchmark and Tune Performance",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [
+            "P3-T6"
+          ],
+          "steps": [
+            "Create `scripts/benchmark_embeddings.py` to measure:",
+            "- Latency and throughput for dense embeddings at different batch sizes (1, 4, 8, 16, 32).",
+            "- Performance of sparse and ColBERT endpoints for representative queries.",
+            "Run benchmarks on Apple Silicon with device='mps' and record results.",
+            "Adjust Settings.max_batch_size and max_batch_tokens based on results to find a good compromise between latency and throughput.",
+            "Add logging of per-request latency (ms) and batch size in the service.",
+            "Document recommended configuration values for typical use cases."
+          ],
+          "acceptance_criteria": [
+            "Benchmark script runs successfully and produces metrics.",
+            "Updated configuration yields acceptable latency (<150 ms for small queries) and stable memory usage.",
+            "Performance characteristics are documented."
+          ]
+        },
+        {
+          "id": "P5-T3",
+          "name": "Add Logging and Optional Metrics",
+          "owner_role": "role_devops",
+          "dependencies": [
+            "P2-T3"
+          ],
+          "steps": [
+            "Configure Python logging in the embedding service to use a structured format (e.g., JSON).",
+            "Include fields for timestamp, severity, path, request_id, latency_ms, batch_size, and error messages.",
+            "Optionally integrate prometheus_client to expose /metrics with basic counters and histograms.",
+            "Verify that logs are emitted for successful and failed requests.",
+            "Verify that metrics endpoint (if enabled) reflects live traffic."
+          ],
+          "acceptance_criteria": [
+            "Logs provide enough detail to debug basic issues.",
+            "Metrics endpoint (if implemented) shows increasing counters when test traffic is applied.",
+            "No excessive logging overhead is observed."
+          ]
+        },
+        {
+          "id": "P5-T4",
+          "name": "Write Developer Documentation and Runbook",
+          "owner_role": "role_ml_engineer",
+          "dependencies": [],
+          "steps": [
+            "Update `README.md` with sections:",
+            "- Overview and architecture",
+            "- Requirements and environment setup",
+            "- How to run the embedding service",
+            "- How to call dense/sparse/ColBERT endpoints",
+            "- Example curl and Python client usage",
+            "- Integration examples with Qdrant.",
+            "Create `docs/` directory with:",
+            "- `docs/api.md` detailing request/response schemas for all endpoints.",
+            "- `docs/config.md` detailing configuration options and env vars.",
+            "- `docs/runbook.md` describing startup, shutdown, and troubleshooting procedures.",
+            "Include gotchas for Apple Silicon and MPS (e.g., possible issues with mixed GPU workloads)."
+          ],
+          "acceptance_criteria": [
+            "A new engineer can follow the documentation to set up, run, and test the service end-to-end.",
+            "Common error conditions are covered with troubleshooting tips.",
+            "API docs are consistent with the actual implementation."
+          ]
+        }
+      ]
+    }
+  ],
+  "risks": [
+    {
+      "id": "R1",
+      "description": "MPS or FlagEmbedding compatibility issues on certain macOS or hardware versions.",
+      "impact": "Service might need to fall back to CPU with reduced performance.",
+      "likelihood": "Medium",
+      "mitigation": [
+        "Implement configurable device selection with 'cpu' fallback.",
+        "Add startup-time checks and clear error messages.",
+        "Document minimum tested OS and hardware versions."
+      ]
+    },
+    {
+      "id": "R2",
+      "description": "Complexity of sparse and ColBERT formats leading to integration bugs with external systems.",
+      "impact": "Hybrid retrieval may behave incorrectly or produce unexpected results.",
+      "likelihood": "Medium",
+      "mitigation": [
+        "Clearly document sparse and ColBERT output formats.",
+        "Write dedicated demo scripts that show correct integration with Qdrant.",
+        "Add unit tests for the conversion from lexical_weights to indices/values arrays."
+      ]
+    },
+    {
+      "id": "R3",
+      "description": "Resource contention on a single MBP running embedding service plus Qdrant/Neo4j/other workloads.",
+      "impact": "Increased latency, possible OOM conditions.",
+      "likelihood": "Medium",
+      "mitigation": [
+        "Start with small test corpora and gradually scale.",
+        "Monitor memory and CPU usage during benchmarks.",
+        "Consider offloading heavy vector store or graph workloads to separate hosts if needed."
+      ]
+    }
+  ],
+  "acceptance_criteria_overall": [
+    "Embedding service runs locally on Apple Silicon, loads BGE-M3 via FlagEmbedding with device='mps' and use_fp16=True, and passes smoke tests.",
+    "Dense, sparse, and ColBERT endpoints behave according to the specified schemas and are accessible over HTTP.",
+    "Python EmbeddingClient can consume endpoints and provide embeddings to downstream code.",
+    "Reference Qdrant integration scripts demonstrate end-to-end ingestion and search using dense and sparse embeddings.",
+    "Documentation is sufficient for an engineer to set up and use the service without external guidance."
+  ]
+}
